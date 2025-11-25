@@ -61,6 +61,7 @@ button.ghost{background:#fff;color:var(--accent);border:1px solid #dbeafe}
         <strong>Conversaciones</strong>
         <small class="small" id="totalMsgs">0 mensajes</small>
       </div>
+      <input id="globalSearch" type="text" placeholder="Buscar en todos los chats…" style="width:100%; padding:8px; margin-bottom:10px;">
       <div class="list" id="conversations">
         <div class="small">No hay conversaciones cargadas.</div>
       </div>
@@ -108,6 +109,10 @@ const scrollBottomBtn = document.getElementById('scrollBottom');
 let fileMap = {}; // path -> File
 let groups = {}; // groupName -> {files:[], messages:[]}
 let current = null;
+
+// INICIO: CÓDIGO AÑADIDO (2/3) - Variable para filtro global
+let filteredConversations = Object.keys(groups);
+// FIN: CÓDIGO AÑADIDO (2/3)
 
 function normalizeJSONMessage(m){
   const sender = m.sender_name || m.sender || m.author || '';
@@ -165,10 +170,14 @@ function addToGroup(groupName, fileName, msg){
   groups[groupName].messages.push(msg);
 }
 
+// INICIO: FUNCIÓN renderConversations MODIFICADA (3/3)
 function renderConversations(){
   conversationsEl.innerHTML = '';
-  const keys = Object.keys(groups).sort((a,b)=> (groups[b].messages.length - groups[a].messages.length));
-  if(!keys.length){ conversationsEl.innerHTML = '<div class="small">No hay conversaciones cargadas.</div>'; return; }
+  
+  // Utiliza la lista filtrada, no todas las claves directamente
+  const keys = filteredConversations.sort((a,b)=> (groups[b].messages.length - groups[a].messages.length));
+  
+  if(!keys.length){ conversationsEl.innerHTML = '<div class="small">No hay resultados.</div>'; return; }
   let total=0;
   for(const k of keys){
     total += groups[k].messages.length;
@@ -180,6 +189,7 @@ function renderConversations(){
   }
   totalMsgsEl.textContent = total + ' mensajes';
 }
+// FIN: FUNCIÓN renderConversations MODIFICADA (3/3)
 
 function renderMessages(){
   messagesEl.innerHTML = '';
@@ -304,6 +314,11 @@ async function handleFiles(list){
     groups[k].messages.sort((a,b)=> (a.timestamp_ms||0)-(b.timestamp_ms||0));
   }
   progress.style.display = 'none';
+  
+  // INICIO: Lógica para inicializar filteredConversations después de cargar datos
+  filteredConversations = Object.keys(groups);
+  // FIN: Lógica para inicializar filteredConversations después de cargar datos
+  
   renderConversations();
   const keys = Object.keys(groups);
   if(keys.length) { current = keys[0]; renderConversations(); renderMessages(); convTitle.textContent = current; convCount.textContent = groups[current].messages.length; }
@@ -324,6 +339,32 @@ exportBtn.addEventListener('click', ()=>{
   const a = document.createElement('a'); a.href = url; a.download = (current.replace(/\//g,'_')||'conversacion') + '_filtrada.json';
   document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
 });
+
+// INICIO: CÓDIGO AÑADIDO (3/3) - Lógica de Búsqueda Global
+const searchInput = document.getElementById("globalSearch");
+
+searchInput.addEventListener("input", () => {
+    const text = searchInput.value.toLowerCase().trim();
+
+    // Si no hay texto, mostrar TODAS las conversaciones
+    if (!text) {
+        filteredConversations = Object.keys(groups);
+        renderConversations();
+        return;
+    }
+
+    // Filtra la lista de conversaciones
+    filteredConversations = Object.keys(groups).filter(conv => {
+        // Devuelve TRUE si AL MENOS UN mensaje en el grupo contiene el texto
+        return groups[conv].messages.some(msg =>
+            (msg.content && msg.content.toLowerCase().includes(text)) || // Busca en el contenido
+            (msg.sender && msg.sender.toLowerCase().includes(text))       // Busca en el remitente (sender)
+        );
+    });
+
+    renderConversations(); // Actualiza la lista de chats filtrada
+});
+// FIN: CÓDIGO AÑADIDO (3/3)
 </script>
 </body>
 </html>
