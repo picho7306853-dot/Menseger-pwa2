@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Visor Completo — message.html + JSON</title>
+<style>
+:root{--accent:#2563eb;--muted:#6b7280;--bg:#f3f4f6}
+body{font-family:Inter,system-ui,Segoe UI,Roboto,Arial;margin:0;padding:18px;background:var(--bg);color:#111}
+.header{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+h1{font-size:18px;margin:0}
+.controls{display:flex;gap:8px;flex-wrap:wrap}
+.card{background:#fff;padding:12px;border-radius:10px;box-shadow:0 1px 4px rgba(0,0,0,0.06)}
+.layout{display:grid;grid-template-columns:320px 1fr;gap:12px}
+@media (max-width:900px){.layout{grid-template-columns:1fr}}
+input[type=file]{padding:6px}
+.list{max-height:60vh;overflow:auto;margin-top:8px}
+.conv{padding:8px;border-radius:8px;cursor:pointer;margin-bottom:6px;border:1px solid transparent}
+.conv:hover{background:#f8fafc}
+.conv.active{border-color:var(--accent);background:linear-gradient(90deg,rgba(37,99,235,0.04),transparent)}
+.searchRow{display:flex;gap:8px;align-items:center;margin-top:8px}
+input[type=text],input[type=date]{padding:8px;border-radius:8px;border:1px solid #e6e6e6}
+.badge{font-size:12px;color:var(--muted)}
+.messagesWrap{max-height:70vh;overflow:auto;padding:12px;background:linear-gradient(#fff, #fff);border-radius:10px}
+.msg{max-width:78%;padding:10px;border-radius:12px;margin-bottom:10px;box-shadow:0 1px 2px rgba(0,0,0,0.04)}
+.msg .meta{font-size:12px;color:var(--muted);margin-bottom:6px}
+.msg.out{margin-left:auto;background:linear-gradient(90deg,rgba(37,99,235,0.95),rgba(37,99,235,0.9));color:#fff;border-left:0}
+.msg.in{background:#fff;border-left:4px solid #e6e6e6}
+.msg img{max-width:220px;border-radius:8px;display:block;margin-top:8px}
+.footer{display:flex;gap:8px;align-items:center;justify-content:space-between;margin-top:8px}
+.small{font-size:13px;color:var(--muted)}
+.progress{height:8px;background:#e5e7eb;border-radius:8px;overflow:hidden;margin-top:8px;display:none}
+.bar{height:100%;width:0;background:#10b981}
+button{background:var(--accent);color:#fff;padding:8px 12px;border-radius:8px;border:none;cursor:pointer}
+button.ghost{background:#fff;color:var(--accent);border:1px solid #dbeafe}
+</style>
+</head>
+<body>
+<div class="header">
+  <h1>Visor Completo — message.html + JSON</h1>
+  <div class="controls">
+    <input id="picker" type="file" webkitdirectory directory multiple accept=".json,.html,.htm,image/*,video/*" />
+    <button id="clear" class="ghost">Limpiar</button>
+    <button id="export" title="Exportar conversación filtrada">Exportar JSON</button>
+  </div>
+</div>
+
+<div class="card">
+  <div class="searchRow">
+    <input id="q" type="text" placeholder="Buscar texto o remitente..." style="flex:1"/>
+    <input id="from" type="date"/>
+    <input id="to" type="date"/>
+    <div class="badge" id="filesInfo">0 archivos</div>
+  </div>
+  <div class="progress" id="progress"><div class="bar" id="bar"></div></div>
+</div>
+
+<div class="layout" style="margin-top:12px">
+  <div>
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong>Conversaciones</strong>
+        <small class="small" id="totalMsgs">0 mensajes</small>
+      </div>
+      <div class="list" id="conversations">
+        <div class="small">No hay conversaciones cargadas.</div>
+      </div>
+    </div>
+  </div>
+
+  <div>
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <strong id="convTitle">Mensajes</strong>
+        <div class="small" id="convCount">0</div>
+      </div>
+      <div class="messagesWrap" id="messages"><div class="small">Selecciona una conversación.</div></div>
+      <div class="footer">
+        <div class="small">Vista: <span id="viewInfo">Todas</span></div>
+        <div>
+          <button id="scrollBottom">Ir al final</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* Código JavaScript completo: maneja selección de carpeta/archivos, parseo de JSON y HTML,
+   normaliza mensajes, muestra imágenes/videos si están incluidos, agrupa por carpeta,
+   filtros, búsqueda y exportación. */
+const picker = document.getElementById('picker');
+const conversationsEl = document.getElementById('conversations');
+const messagesEl = document.getElementById('messages');
+const filesInfo = document.getElementById('filesInfo');
+const progress = document.getElementById('progress');
+const bar = document.getElementById('bar');
+const qEl = document.getElementById('q');
+const fromEl = document.getElementById('from');
+const toEl = document.getElementById('to');
+const clearBtn = document.getElementById('clear');
+const exportBtn = document.getElementById('export');
+const totalMsgsEl = document.getElementById('totalMsgs');
+const convTitle = document.getElementById('convTitle');
+const convCount = document.getElementById('convCount');
+const viewInfo = document.getElementById('viewInfo');
+const scrollBottomBtn = document.getElementById('scrollBottom');
+
+let fileMap = {}; // path -> File
+let groups = {}; // groupName -> {files:[], messages:[]}
+let current = null;
+
+function normalizeJSONMessage(m){
+  const sender = m.sender_name || m.sender || m.author || '';
+  const content = m.content || m.text || m.body || (m.photos ? (m.photos.map(p=>p.uri||p).join(' ')) : '') || '';
+  const ts = (m.timestamp_ms!==undefined) ? Number(m.timestamp_ms) : (m.timestamp ? Number(m.timestamp) : 0);
+  const attachments = [];
+  if (m.photos && Array.isArray(m.photos)) {
+    for (const p of m.photos) {
+      const uri = p.uri || p.uri || p;
+      if (uri) attachments.push(uri);
+    }
+  }
+  if (m.attachments && Array.isArray(m.attachments)) {
+    for (const a of m.attachments) {
+      if (a.uri) attachments.push(a.uri);
+      if (a.media && a.media.uri) attachments.push(a.media.uri);
+      if (a.file && a.file.name) attachments.push(a.file.name);
+    }
+  }
+  return { sender, content, timestamp_ms: ts || 0, attachments, raw: m };
+}
+
+function normalizeHTMLMessage(node){
+  let sender = '';
+  let content = '';
+  let ts = 0;
+  const user = node.querySelector('.user') || node.querySelector('.from') || node.querySelector('.actor') || node.querySelector('.title') || node.querySelector('h3');
+  if (user) sender = user.textContent.trim();
+  const timeEl = node.querySelector('.meta') || node.querySelector('.message_header') || node.querySelector('.timestamp') || node.querySelector('abbr') || node.querySelector('span[title]');
+  if (timeEl) {
+    const t = timeEl.getAttribute('data-utime') || timeEl.getAttribute('title') || timeEl.textContent;
+    const num = t && t.match && t.match(/\d{10,}/);
+    if (num) ts = Number(num[0]);
+    else {
+      const parsed = Date.parse(t);
+      if (!isNaN(parsed)) ts = parsed;
+    }
+  }
+  const p = node.querySelector('p') || node.querySelector('.message_body') || node.querySelector('.content') || node;
+  content = p ? p.textContent.trim() : '';
+  const attachments = [];
+  const imgs = node.querySelectorAll('img');
+  imgs.forEach(img=>{
+    const s = img.getAttribute('src') || img.getAttribute('data-src') || img.src;
+    if (s) attachments.push(s);
+  });
+  return { sender, content, timestamp_ms: ts || 0, attachments, raw: node.outerHTML };
+}
+
+function escapeHtml(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+function addToGroup(groupName, fileName, msg){
+  if(!groups[groupName]) groups[groupName]={files:[],messages:[]};
+  groups[groupName].files.push(fileName);
+  groups[groupName].messages.push(msg);
+}
+
+function renderConversations(){
+  conversationsEl.innerHTML = '';
+  const keys = Object.keys(groups).sort((a,b)=> (groups[b].messages.length - groups[a].messages.length));
+  if(!keys.length){ conversationsEl.innerHTML = '<div class="small">No hay conversaciones cargadas.</div>'; return; }
+  let total=0;
+  for(const k of keys){
+    total += groups[k].messages.length;
+    const div = document.createElement('div');
+    div.className = 'conv' + (current===k ? ' active' : '');
+    div.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center"><div>${escapeHtml(k)}</div><div class="small">${groups[k].messages.length} msgs</div></div>`;
+    div.onclick = ()=>{ current=k; renderConversations(); renderMessages(); convTitle.textContent = k; convCount.textContent = groups[k].messages.length; };
+    conversationsEl.appendChild(div);
+  }
+  totalMsgsEl.textContent = total + ' mensajes';
+}
+
+function renderMessages(){
+  messagesEl.innerHTML = '';
+  if(!current){ messagesEl.innerHTML = '<div class="small">Selecciona una conversación.</div>'; return; }
+  const list = applyFiltersToList(groups[current].messages);
+  if(!list.length){ messagesEl.innerHTML = '<div class="small">No hay mensajes que coincidan.</div>'; return; }
+  for(const m of list){
+    const div = document.createElement('div');
+    const d = new Date(m.timestamp_ms);
+    const when = isNaN(d.getTime()) ? '' : d.toLocaleString();
+    const isOut = /you|yo|yo\b/i.test(m.sender);
+    div.className = 'msg ' + (isOut ? 'out' : 'in');
+    let html = `<div class="meta"><strong>${escapeHtml(m.sender || '(sin nombre)')}</strong> • <span>${escapeHtml(when)}</span></div>`;
+    html += `<div>${escapeHtml(m.content || '')}</div>`;
+    if(m.attachments && m.attachments.length){
+      for(const att of m.attachments){
+        const key = att.replace(/^\.\//,'').replace(/^\//,'');
+        const found = findFileByPathOrName(key);
+        if(found){
+          const url = URL.createObjectURL(found);
+          if(found.type.startsWith('image/')) html += `<img src="${url}" alt="">`;
+          else if(found.type.startsWith('video/')) html += `<div class="small">[Video: ${escapeHtml(found.name)}]</div>`;
+        } else {
+          html += `<div class="small">[Adjunto: ${escapeHtml(att)}]</div>`;
+        }
+      }
+    }
+    div.innerHTML = html;
+    messagesEl.appendChild(div);
+  }
+}
+
+function findFileByPathOrName(path){
+  if(!path) return null;
+  if(fileMap[path]) return fileMap[path];
+  const base = path.split('/').pop();
+  for(const k in fileMap){
+    const f = fileMap[k];
+    if(f.name === base) return f;
+  }
+  return null;
+}
+
+function applyFiltersToList(list){
+  const q = qEl.value.trim().toLowerCase();
+  const from = fromEl.value;
+  const to = toEl.value;
+  return list.filter(m=>{
+    let ok=true;
+    if(q){
+      ok = (m.content||'').toLowerCase().includes(q) || (m.sender||'').toLowerCase().includes(q);
+    }
+    if(!ok) return false;
+    if(from){
+      const fromMs = new Date(from).setHours(0,0,0,0);
+      if((m.timestamp_ms||0) < fromMs) return false;
+    }
+    if(to){
+      const toMs = new Date(to).setHours(23,59,59,999);
+      if((m.timestamp_ms||0) > toMs) return false;
+    }
+    return true;
+  });
+}
+
+async function handleFiles(list){
+  const files = Array.from(list||[]);
+  if(!files.length) return;
+  fileMap = {};
+  for(const f of files){
+    const key = f.webkitRelativePath || f.name;
+    fileMap[key] = f;
+  }
+  filesInfo.textContent = `${files.length} archivos (.json/.html/.media incluidos)`;
+  progress.style.display = 'block';
+  bar.style.width = '0%';
+  groups = {};
+  current = null;
+  let jsonFiles = files.filter(f=> f.name.toLowerCase().endsWith('.json'));
+  let htmlFiles = files.filter(f=> f.name.toLowerCase().endsWith('.html') || f.name.toLowerCase().endsWith('.htm'));
+  const total = jsonFiles.length + htmlFiles.length;
+  let done = 0;
+  for(const f of jsonFiles){
+    try{
+      const text = await f.text();
+      let parsed = JSON.parse(text);
+      const msgs = (Array.isArray(parsed) ? parsed : (parsed.messages || []));
+      const rel = f.webkitRelativePath || f.name;
+      const parts = rel.split('/');
+      const group = parts.length>1 ? parts.slice(0,-1).join('/') : parts[0] || 'conversacion';
+      for(const m of msgs){
+        const nm = normalizeJSONMessage(m);
+        addToGroup(group, f.name, nm);
+      }
+    }catch(e){ console.warn('json parse', f.name, e); }
+    done++; bar.style.width = Math.round((done/total)*100)+'%';
+  }
+  for(const f of htmlFiles){
+    try{
+      const text = await f.text();
+      const doc = new DOMParser().parseFromString(text,'text/html');
+      let nodes = doc.querySelectorAll('.message, .thread, .message_thread, .chat, .fbChatMessage, .box, .post');
+      if(!nodes.length){
+        nodes = doc.querySelectorAll('[class*="message"]');
+      }
+      if(!nodes.length){
+        nodes = doc.querySelectorAll('p');
+      }
+      const rel = f.webkitRelativePath || f.name;
+      const parts = rel.split('/');
+      const group = parts.length>1 ? parts.slice(0,-1).join('/') : parts[0] || 'conversacion';
+      for(const node of nodes){
+        try{
+          const nm = normalizeHTMLMessage(node);
+          if((nm.sender||'').trim() || (nm.content||'').trim() || (nm.attachments && nm.attachments.length)) addToGroup(group, f.name, nm);
+        }catch(e){}
+      }
+    }catch(e){ console.warn('html parse', f.name, e); }
+    done++; bar.style.width = Math.round((done/total)*100)+'%';
+  }
+  for(const k in groups){
+    groups[k].messages.sort((a,b)=> (a.timestamp_ms||0)-(b.timestamp_ms||0));
+  }
+  progress.style.display = 'none';
+  renderConversations();
+  const keys = Object.keys(groups);
+  if(keys.length) { current = keys[0]; renderConversations(); renderMessages(); convTitle.textContent = current; convCount.textContent = groups[current].messages.length; }
+}
+
+picker.addEventListener('change', (e)=> handleFiles(e.target.files));
+qEl.addEventListener('input', ()=>{ if(current) renderMessages(); });
+fromEl.addEventListener('change', ()=>{ if(current) renderMessages();});
+toEl.addEventListener('change', ()=>{ if(current) renderMessages();});
+clearBtn.addEventListener('click', ()=>{ fileMap={}; groups={}; current=null; conversationsEl.innerHTML='<div class="small">No hay conversaciones cargadas.</div>'; messagesEl.innerHTML='<div class="small">Selecciona una conversación.</div>'; filesInfo.textContent='0 archivos'; totalMsgsEl.textContent='0 mensajes'; convTitle.textContent='Mensajes'; convCount.textContent='0'; });
+scrollBottomBtn.addEventListener('click', ()=>{ messagesEl.scrollTop = messagesEl.scrollHeight; });
+
+exportBtn.addEventListener('click', ()=>{
+  if(!current){ alert('Selecciona una conversación'); return; }
+  const filtered = applyFiltersToList(groups[current].messages);
+  const blob = new Blob([JSON.stringify(filtered, null, 2)], {type:'application/json'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = url; a.download = (current.replace(/\//g,'_')||'conversacion') + '_filtrada.json';
+  document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+});
+</script>
+</body>
+</html>
